@@ -365,24 +365,50 @@ export class InstallManager {
     }
 
     async waitForGraphicsStatus(expected: GraphicsProvisioningStatus) {
+        const MAX_WAIT_MS = 10 * 60 * 1000; // 10 minute timeout
+        const startTime = Date.now();
+        let attempts = 0;
         while (true) {
+            attempts++;
+            const elapsed = Math.round((Date.now() - startTime) / 1000);
+
+            if (Date.now() - startTime > MAX_WAIT_MS) {
+                const msg = `Timed out after ${elapsed}s waiting for graphics status "${expected}" (last known: "${this.graphicsStatus}")`;
+                logger.info(msg);
+                throw new Error(msg);
+            }
+
             let response;
             try {
                 response = await nodeFetch(GRAPHICS_PROVISIONING_URL, {
                     signal: AbortSignal.timeout(5000),
                 });
-            } catch {
-                // The guest API is expected to disappear while Windows restarts.
+            } catch (err: any) {
+                if (attempts % 15 === 1) {
+                    logger.info(`[${elapsed}s] Graphics endpoint unreachable (${err?.cause?.code || err?.message || "unknown"}), waiting for "${expected}"...`);
+                }
                 await this.sleep(2000);
                 continue;
             }
 
+            const bodyText = await response.text();
+            if (attempts % 15 === 1 || !response.ok) {
+                logger.info(`[${elapsed}s] Graphics endpoint responded: HTTP ${response.status} - ${bodyText}`);
+            }
+
             if (response.ok) {
-                const state = (await response.json()) as { status?: string; message?: string };
+                let state: { status?: string; message?: string };
+                try {
+                    state = JSON.parse(bodyText);
+                } catch {
+                    logger.info(`[${elapsed}s] Failed to parse response as JSON: ${bodyText}`);
+                    await this.sleep(2000);
+                    continue;
+                }
                 const status = state.status || "waiting";
                 if (status !== this.graphicsStatus) {
                     const detail = status === expected ? "" : `; waiting for ${expected}`;
-                    logger.info(`Graphics provisioning: ${status}${detail}`);
+                    logger.info(`[${elapsed}s] Graphics provisioning: ${status}${detail}`);
                     this.graphicsStatus = status;
                 }
                 if (status === expected) return;
